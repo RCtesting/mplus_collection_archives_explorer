@@ -155,7 +155,7 @@
       <div class="landsd-badge">三維地圖 © 地政總署 Lands Department</div>
       <div id="fpBar"><span>👤 First Person View — 拖曳環顧 · 滾輪前進／後退</span><span id="fpDebug" style="color:#8b949e"></span><button id="fpExit" type="button">退出 ✕</button></div>
     </div>
-    <div class="map-hint"><span class="hint-line">Drag to orbit · scroll to zoom · right-drag to pan. Click a pin or a place in the list to fly to it and list its objects.</span><span class="hint-line"><span class="dot first" style="background:#4ecdc4"></span>Street 街道<span class="dot" style="background:#ff6b6b"></span>Building 建築物 — the same 50 pinned streets &amp; buildings as the 2D map, on the photorealistic 3D city model.</span><span class="hint-line">🖼️ Image preview available on M+ Collection</span></div>
+    <div class="map-hint"><span class="hint-line">Drag to orbit · scroll to zoom · right-drag to pan. Click a pin or a place in the list to fly to it and list its objects.</span><span class="hint-line">All 18 district names are labelled at the same positions as the 2D map — zoom in close and they fade away, like the 2D labels.</span><span class="hint-line"><span class="dot first" style="background:#4ecdc4"></span>Street 街道<span class="dot" style="background:#ff6b6b"></span>Building 建築物 — the same 50 pinned streets &amp; buildings as the 2D map, on the photorealistic 3D city model.</span><span class="hint-line">🖼️ Image preview available on M+ Collection</span></div>
   </div>
   <aside class="sidebar" id="sidebar"></aside>
 </div>
@@ -168,6 +168,23 @@
 const sidebar = document.getElementById('sidebar');
 const loadingMsg = document.getElementById('loadingMsg');
 let hkData = null;
+let districtGeo = null;
+/* District label position — same rule as the 2D map (hkmap.html):
+   centre of the bounding box of the district's largest polygon. */
+function largestCentreDistrict(geom) {
+  const polys = geom.type === 'Polygon' ? [geom.coordinates] : geom.coordinates;
+  let best = null, bestArea = -1;
+  polys.forEach(poly => {
+    let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
+    poly[0].forEach(pt => {
+      x0 = Math.min(x0, pt[0]); x1 = Math.max(x1, pt[0]);
+      y0 = Math.min(y0, pt[1]); y1 = Math.max(y1, pt[1]);
+    });
+    const area = (x1 - x0) * (y1 - y0);
+    if (area > bestArea) { bestArea = area; best = [(x0 + x1) / 2, (y0 + y1) / 2]; }
+  });
+  return best;
+}
 let objectsByKey = {};
 let pinList = [];
 let mplusLinks = {}; // id -> {u: official M+ page URL, n: objectNumber, l: level}
@@ -572,9 +589,11 @@ Promise.all([
   fetch('./data/map-hk-objects.json?v=2').then(r => r.json()),
   fetch('./data/map-hk-pins.json?v=6').then(r => r.json()),
   fetch('./data/mplus-links.json?v=2').then(r => r.json()).catch(() => ({})),
-  fetch('./data/mplus-images.json?v=3').then(r => r.json()).catch(() => ({}))
-]).then(([hk, objects, pins, links, images]) => {
+  fetch('./data/mplus-images.json?v=3').then(r => r.json()).catch(() => ({})),
+  fetch('./data/hk_districts.json').then(r => r.json()).catch(() => null)
+]).then(([hk, objects, pins, links, images, districts]) => {
   hkData = hk; objectsByKey = objects; pinList = pins.pins || [];
+  districtGeo = districts || null;
   mplusLinks = links || {}; mplusImages = images || {};
   renderLists();
   buildScene();
@@ -648,6 +667,33 @@ function buildScene() {
     ent._pin = pin;
     (pin.keys || []).forEach(k => entityByKey.set(k, ent));
   });
+
+  // District names — all 18 Hong Kong districts, at the same positions as
+  // the 2D map (largestCentreDistrict above, from hk_districts.json).
+  // Shown at a wide view; hidden when zoomed in close, like the 2D labels.
+  if (districtGeo && districtGeo.features) {
+    districtGeo.features.forEach(f => {
+      const nameEn = (f.properties.NAME_EN || '').replace(/ District$/, '');
+      const nameTc = f.properties.NAME_TC || '';
+      const c = largestCentreDistrict(f.geometry);
+      if (!c || !nameEn) return;
+      viewer.entities.add({
+        position: Cesium.Cartesian3.fromDegrees(c[0], c[1]),
+        label: {
+          text: nameEn + '\n' + nameTc,
+          font: 'bold 13px Inter, sans-serif',
+          fillColor: Cesium.Color.fromCssColorString('#f2e7c8'),
+          outlineColor: Cesium.Color.BLACK, outlineWidth: 2,
+          style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+          verticalOrigin: Cesium.VerticalOrigin.CENTER,
+          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+          disableDepthTestDistance: Number.POSITIVE_INFINITY,
+          distanceDisplayCondition: new Cesium.DistanceDisplayCondition(1500, 80000),
+          scaleByDistance: new Cesium.NearFarScalar(8000, 1.0, 80000, 0.7)
+        }
+      });
+    });
+  }
 
   bindFirstPersonControls();
   const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
